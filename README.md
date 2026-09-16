@@ -39,12 +39,12 @@ The app is designed for a focused lab workflow: fast chromatogram visualization,
 - Review import diagnostics such as detected columns, signal type, point count, time range, skipped rows, and duplicate times.
 - Choose UV/DAD or MS signals when one CSV contains multiple detector exports.
 - Switch between built-in color palettes for different presentation styles.
-- Adjust line width, stacking distance, visible X-axis range, sample-label font size, and figure width.
-- Size figures automatically from the selected time range, fill the page width, or choose a custom width.
+- Set stacking in physical units: normalize each curve to a fixed height (e.g. 1 cm) with an adjustable offset in cm — the figure grows to fit, so curve heights never get compressed.
+- Adjust line width, visible X-axis range (typed numerically), sample-label font size, axis line width, tick font size, and the plot area width in centimeters (excluding sample-label margins).
 - Show sample names directly at the left or right edge of each curve.
 - Toggle legend and Y-axis display for cleaner presentation figures.
-- Mark retention times by clicking on chromatogram curves.
-- Highlight selected peak regions with box selection.
+- Mark retention times by clicking on chromatogram curves — the dashed line stops at the peak top, and each marker gets an editable numeric label with its own font size.
+- Highlight selected peak regions with box selection, fill only between each curve and its baseline, and recolor any region (or individual curve) with a color picker.
 - Export presentation-ready SVG figures through a visible download button or the Plotly toolbar.
 - Switch between Chinese, English, and Japanese interfaces.
 

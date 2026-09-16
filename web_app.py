@@ -651,7 +651,7 @@ if uploaded_files or using_examples:
                 entry = entries_by_name.get(file_name)
                 if entry is None:
                     continue
-                name_col, delete_col = st.columns([8, 1])
+                name_col, color_col, delete_col = st.columns([8, 1.5, 1])
                 widget_digest = hashlib.sha1(entry["entry_id"].encode("utf-8")).hexdigest()[:10]
                 with name_col:
                     new_name = st.text_input(
@@ -660,6 +660,15 @@ if uploaded_files or using_examples:
                         key=f"curve_name_{st.session_state.uploader_key}_{widget_digest}",
                         label_visibility="collapsed",
                     ).strip()
+                with color_col:
+                    new_curve_color = st.color_picker(
+                        get_text(lang, "curve_color"),
+                        value=st.session_state.curve_colors.get(file_name, "#1f77b4"),
+                        key=f"curve_color_{widget_digest}",
+                        label_visibility="collapsed",
+                    )
+                    if new_curve_color != st.session_state.curve_colors.get(file_name):
+                        st.session_state.curve_colors[file_name] = new_curve_color
                 with delete_col:
                     delete_clicked = st.button(
                         "🗑️",
@@ -677,6 +686,8 @@ if uploaded_files or using_examples:
                         st.warning(get_text(lang, "curve_name_duplicate", new_name))
                     else:
                         st.session_state.curve_renames[entry["entry_id"]] = new_name
+                        if file_name in st.session_state.curve_colors:
+                            st.session_state.curve_colors[new_name] = st.session_state.curve_colors.pop(file_name)
                         st.session_state.file_order = [new_name if name == file_name else name for name in st.session_state.file_order]
                         for region in st.session_state.get("colored_regions", []):
                             if isinstance(region, dict) and region.get("target_file") == file_name:
@@ -700,7 +711,16 @@ if data_dict:
     
     # --- 步骤 2.1: 在生成图表和侧边栏前，提前处理交互事件，消除单次刷新延迟 ---
     if "marked_peaks" not in st.session_state:
-        st.session_state.marked_peaks = set()
+        st.session_state.marked_peaks = []
+    # 兼容旧会话：集合形式的标记迁移为可编辑编号的字典列表
+    if isinstance(st.session_state.marked_peaks, set):
+        st.session_state.marked_peaks = [
+            {"x": x_val, "label": str(index + 1)}
+            for index, x_val in enumerate(sorted(st.session_state.marked_peaks))
+        ]
+    if "curve_colors" not in st.session_state:
+        st.session_state.curve_colors = {}
+    marker_font_size = 12
     if "colored_regions" not in st.session_state:
         st.session_state.colored_regions = []
         
@@ -749,22 +769,18 @@ if data_dict:
                 for pt in current_selection:
                     if "x" in pt:
                         x_val = pt["x"]
-                        already_exists = False
-                        for marked_x in st.session_state.marked_peaks:
-                            if abs(marked_x - x_val) < 0.05:
-                                already_exists = True
+                        existing = None
+                        for marker in st.session_state.marked_peaks:
+                            if abs(marker["x"] - x_val) < 0.05:
+                                existing = marker
                                 break
-                        
-                        if not already_exists:
-                            st.session_state.marked_peaks.add(x_val)
+
+                        if existing is not None:
+                            st.session_state.marked_peaks.remove(existing)
                         else:
-                            to_remove = None
-                            for marked_x in st.session_state.marked_peaks:
-                                if abs(marked_x - x_val) < 0.05:
-                                    to_remove = marked_x
-                                    break
-                            if to_remove is not None:
-                                st.session_state.marked_peaks.remove(to_remove)
+                            st.session_state.marked_peaks.append(
+                                {"x": x_val, "label": str(len(st.session_state.marked_peaks) + 1)}
+                            )
                             
         st.session_state.last_selection = current_selection
 
@@ -805,13 +821,21 @@ with st.sidebar:
     # 默认针对多文件开启堆叠
     enable_stacking = st.checkbox(get_text(lang, "y_offset_check"), value=True if len(data_dict) > 1 else False)
     
-    y_offset_val = 0.0
+    trace_height_cm = 1.0
+    stack_gap_cm = 0.4
     if enable_stacking:
-        # 自由输入框，初始化为系统算好的智能偏移量
-        y_offset_val = st.number_input(
-            get_text(lang, "y_offset_input"), 
-            value=float(recommended_offset), 
-            step=float(recommended_offset * 0.1) if recommended_offset > 0 else 100.0
+        # 厘米归一化堆叠：每条曲线等高，按物理厘米设置高度与间距
+        trace_height_cm = st.number_input(
+            get_text(lang, "trace_height_input"),
+            value=1.0,
+            min_value=0.2,
+            step=0.1,
+        )
+        stack_gap_cm = st.number_input(
+            get_text(lang, "stack_gap_input"),
+            value=0.4,
+            min_value=0.0,
+            step=0.1,
         )
         
     st.markdown(get_text(lang, "line_width_title"))
@@ -836,6 +860,20 @@ with st.sidebar:
         value=18,
         step=1
     )
+    axis_line_width = st.slider(
+        get_text(lang, "axis_line_width"),
+        min_value=0.5,
+        max_value=4.0,
+        value=1.5,
+        step=0.1
+    )
+    tick_font_size = st.slider(
+        get_text(lang, "tick_font_size"),
+        min_value=9,
+        max_value=24,
+        value=13,
+        step=1
+    )
     
     # 动态初始化 X 轴滑块范围
     if data_dict and global_max_x > global_min_x:
@@ -843,44 +881,61 @@ with st.sidebar:
     else:
         default_x_min, default_x_max = 0.0, 30.0
         
-    selected_x_range = st.slider(
-        get_text(lang, "x_range_slider"), 
-        min_value=max(0.0, default_x_min - 5.0), # 给左边界稍微留点余地，但不能小于0
-        max_value=default_x_max + 10.0,          # 给右边界留点余地
-        value=(default_x_min, default_x_max),
-        step=0.5
+    x_range_cols = st.columns(2)
+    x_min_input = x_range_cols[0].number_input(
+        get_text(lang, "x_range_min"),
+        value=default_x_min,
+        min_value=0.0,
+        step=0.1,
     )
+    x_max_input = x_range_cols[1].number_input(
+        get_text(lang, "x_range_max"),
+        value=max(default_x_max, default_x_min + 0.1),
+        step=0.1,
+    )
+    selected_x_range = (min(x_min_input, x_max_input), max(x_min_input, x_max_input))
 
-    plot_width_options = ["auto", "stretch", "custom"]
-    plot_width_mode = st.selectbox(
-        get_text(lang, "plot_width_mode"),
-        options=plot_width_options,
-        format_func=lambda option: get_text(lang, f"plot_width_{option}")
+    # 物理宽度：绘图区（不含样品名边距）按厘米设置
+    plot_width_cm = st.number_input(
+        get_text(lang, "plot_width_cm_input"),
+        value=8.0,
+        min_value=2.0,
+        step=0.5,
     )
-    minimum_plot_width = calculate_minimum_plot_width(
-        ordered_data_dict,
-        sample_label_position,
-        sample_label_font_size
-    )
-    if plot_width_mode == "auto":
-        plot_width = max(
-            calculate_auto_plot_width(selected_x_range),
-            minimum_plot_width
-        )
-    elif plot_width_mode == "custom":
-        plot_width = st.slider(
-            get_text(lang, "plot_width_custom_value"),
-            min_value=minimum_plot_width,
-            max_value=max(1800, minimum_plot_width + 50),
-            value=max(900, minimum_plot_width),
-            step=50
-        )
-    else:
-        plot_width = "stretch"
     
     st.markdown(get_text(lang, "interaction_title"))
+    if st.session_state.get("marked_peaks"):
+        st.markdown(get_text(lang, "markers_title"))
+        marker_font_size = int(st.number_input(
+            get_text(lang, "marker_font_size"),
+            value=marker_font_size,
+            min_value=8,
+            max_value=28,
+            step=1,
+        ))
+        for index, marker in enumerate(st.session_state.marked_peaks):
+            col_label, col_x, col_btn = st.columns([1, 1.4, 0.6])
+            with col_label:
+                new_label = st.text_input(
+                    get_text(lang, "marker_label"),
+                    value=marker["label"],
+                    key=f"marker_label_{index}_{int(marker['x'] * 100)}",
+                    label_visibility="collapsed",
+                )
+                if new_label != marker["label"]:
+                    st.session_state.marked_peaks[index]["label"] = new_label
+            with col_x:
+                st.markdown(
+                    f"<div style='font-size: 0.8rem; font-family: monospace; color: #94a3b8;'>{marker['x']:.2f} min</div>",
+                    unsafe_allow_html=True,
+                )
+            with col_btn:
+                if st.button("🗑️", key=f"del_marker_{index}", help=get_text(lang, "delete_btn")):
+                    st.session_state.marked_peaks.pop(index)
+                    st.rerun()
+
     if st.button(get_text(lang, "clear_marks_btn")):
-        st.session_state.marked_peaks = set()
+        st.session_state.marked_peaks = []
         st.session_state.last_selection = []
         st.rerun()
 
@@ -925,6 +980,15 @@ with st.sidebar:
                 if new_target != region["target_file"]:
                     st.session_state.colored_regions[i]["target_file"] = new_target
                     st.rerun()
+                new_region_color = st.color_picker(
+                    get_text(lang, "region_color"),
+                    value=region.get("color", "#A9A9A9"),
+                    key=f"region_color_{i}",
+                    label_visibility="collapsed",
+                )
+                if new_region_color != region.get("color"):
+                    st.session_state.colored_regions[i]["color"] = new_region_color
+                    st.rerun()
             with col_btn:
                 if st.button(get_text(lang, "delete_btn"), key=f"del_color_{i}"):
                     st.session_state.colored_regions.pop(i)
@@ -960,7 +1024,7 @@ if data_dict:
             data_dict=ordered_data_dict, 
             palette_name=st.session_state.palette,
             line_width=st.session_state.line_width,
-            y_offset=float(y_offset_val),
+            y_offset=0.0,  # 厘米模式不使用原始量纲偏移；未堆叠时偏移为 0
             x_range=selected_x_range,
             show_legend=show_legend,
             show_y_axis=show_y_axis,
@@ -968,26 +1032,19 @@ if data_dict:
             y_title=get_text(lang, "axis_intensity"),
             colored_regions=colored_regions,
             sample_label_position=sample_label_position,
-            sample_label_font_size=sample_label_font_size
+            sample_label_font_size=sample_label_font_size,
+            stack_mode_cm=enable_stacking,
+            trace_height_cm=float(trace_height_cm),
+            stack_gap_cm=float(stack_gap_cm),
+            axis_line_width=float(axis_line_width),
+            tick_font_size=int(tick_font_size),
+            plot_width_cm=float(plot_width_cm),
+            trace_colors=st.session_state.curve_colors,
+            peak_markers=st.session_state.marked_peaks,
         )
         
-        # 为每个被记录的保留时间画线
-        for x_val in st.session_state.marked_peaks:
-            fig.add_vline(x=x_val, line_width=1.5, line_dash="dash", line_color="rgba(255,0,0,0.7)")
-            fig.add_annotation(
-                x=x_val, 
-                y=1.02, # 显示在顶部，防止遮挡曲线
-                yref="paper",
-                text=f"{x_val:.3f} min",
-                showarrow=False,
-                font=dict(color="red", size=12),
-                bgcolor="rgba(255, 255, 255, 0.9)",
-                bordercolor="red",
-                borderwidth=1,
-                borderpad=3
-            )
-        
-        export_width = plot_width if isinstance(plot_width, int) else None
+
+        export_width = int(fig.layout.width) if fig.layout.width else None
         render_svg_export_button(get_text(lang, "download_svg_btn"), export_width)
 
         to_image_options = {
@@ -1001,8 +1058,8 @@ if data_dict:
         # 步骤 3: 用 st.plotly_chart() 把图表显示在网页上，设为自适应宽度
         # 并在此处加上针对 Plotly 交互栏的极简配置
         st.plotly_chart(
-            fig, 
-            width=plot_width,
+            fig,
+            width=int(fig.layout.width) if fig.layout.width else None,
             on_select="rerun",          # 开启点击重新运行功能
             selection_mode=["points", "box"], # 核心修改：允许点选(画红线)和框选(染色)
             key="hplc_plot",            # 分配唯一的 key，用于捕捉点击状态
