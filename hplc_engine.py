@@ -335,3 +335,102 @@ def generate_plot(
     )
 
     return fig
+
+
+# --- 保留时间标注 ---
+PEAK_MARK_COLOR = "#D62728"
+PEAK_LABEL_FONT_SIZE = 12
+PEAK_LABEL_BASE_OFFSET = 22   # 标签底部到绘图区顶部的默认距离 (px)
+PEAK_LABEL_LEVEL_STEP = 24    # 相邻两层标签之间的垂直间距 (px)
+
+
+def format_peak_label(x_val: float) -> str:
+    return f"{x_val:.3f} min"
+
+
+def assign_peak_label_levels(
+    peaks: list,
+    x_range: tuple,
+    plot_px_width: float,
+    font_size: int = PEAK_LABEL_FONT_SIZE
+) -> dict:
+    """按保留时间从左到右排布标签，横向会重叠的标签自动放到更高一层。"""
+    if not peaks:
+        return {}
+    x_min, x_max = min(x_range), max(x_range)
+    span = max(float(x_max - x_min), 1e-9)
+    px_per_unit = max(float(plot_px_width), 1.0) / span
+
+    levels = {}
+    level_right_edges = []  # 每一层最右侧标签的右边界 (px)
+    for x_val in sorted(peaks):
+        half_width = (len(format_peak_label(x_val)) * font_size * 0.6 + 12) / 2
+        center = (x_val - x_min) * px_per_unit
+        left, right = center - half_width, center + half_width
+        for level, edge in enumerate(level_right_edges):
+            if left >= edge + 8:
+                level_right_edges[level] = right
+                levels[x_val] = level
+                break
+        else:
+            level_right_edges.append(right)
+            levels[x_val] = len(level_right_edges) - 1
+    return levels
+
+
+def add_peak_markers(
+    fig: go.Figure,
+    peaks: list,
+    x_range: tuple,
+    plot_px_width: float,
+    font_size: int = PEAK_LABEL_FONT_SIZE
+) -> go.Figure:
+    """绘制保留时间虚线和标签。
+
+    标签通过箭头固定在虚线顶端，在浏览器中拖动标签只会改变标签相对箭头的偏移
+    (ax/ay)，虚线位置保持不变。标签按添加顺序排在 annotations 最前面，
+    这样新增标记不会打乱已拖动标签的序号，Plotly 才能在重绘后保留拖动结果。
+    """
+    if not peaks:
+        return fig
+
+    levels = assign_peak_label_levels(peaks, x_range, plot_px_width, font_size)
+    peak_annotations = []
+    for x_val in peaks:
+        fig.add_vline(
+            x=x_val,
+            line_width=1.2,
+            line_dash="dot",
+            line_color=PEAK_MARK_COLOR,
+            opacity=0.75,
+        )
+        level = levels.get(x_val, 0)
+        peak_annotations.append(go.layout.Annotation(
+            x=x_val,
+            xref="x",
+            y=1,
+            yref="paper",
+            text=format_peak_label(x_val),
+            showarrow=True,
+            arrowhead=0,
+            arrowwidth=1,
+            arrowcolor=PEAK_MARK_COLOR,
+            standoff=0,
+            startstandoff=0,
+            ax=0,
+            ay=-(PEAK_LABEL_BASE_OFFSET + level * PEAK_LABEL_LEVEL_STEP),
+            font=dict(color=PEAK_MARK_COLOR, size=font_size, family="Arial, Helvetica, sans-serif"),
+            bgcolor="rgba(255, 255, 255, 0.95)",
+            bordercolor=PEAK_MARK_COLOR,
+            borderwidth=1,
+            borderpad=4,
+            opacity=1,
+        ))
+
+    fig.layout.annotations = tuple(peak_annotations) + tuple(fig.layout.annotations or ())
+
+    top_levels = max(levels.values()) + 1 if levels else 1
+    needed_top = PEAK_LABEL_BASE_OFFSET + (top_levels - 1) * PEAK_LABEL_LEVEL_STEP + font_size + 18
+    current_top = fig.layout.margin.t if fig.layout.margin.t is not None else 30
+    fig.update_layout(margin=dict(t=max(current_top, needed_top)))
+    return fig
