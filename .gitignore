@@ -25,3 +25,7 @@
 !output/
 !output/pdf/
 !output/pdf/*.pdf
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
+!tests/
