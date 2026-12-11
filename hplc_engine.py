@@ -433,7 +433,9 @@ def add_peak_markers(
     peaks: list,
     x_range: tuple,
     plot_px_width: float,
-    font_size: int = PEAK_LABEL_FONT_SIZE
+    font_size: int = PEAK_LABEL_FONT_SIZE,
+    label_color: str = PEAK_MARK_COLOR,
+    line_color: str = PEAK_MARK_COLOR
 ) -> go.Figure:
     """绘制保留时间虚线和标签。
 
@@ -451,7 +453,7 @@ def add_peak_markers(
             x=x_val,
             line_width=1.2,
             line_dash="dot",
-            line_color=PEAK_MARK_COLOR,
+            line_color=line_color,
             opacity=0.75,
         )
         level = levels.get(x_val, 0)
@@ -464,14 +466,14 @@ def add_peak_markers(
             showarrow=True,
             arrowhead=0,
             arrowwidth=1,
-            arrowcolor=PEAK_MARK_COLOR,
+            arrowcolor=line_color,
             standoff=0,
             startstandoff=0,
             ax=0,
             ay=-(PEAK_LABEL_BASE_OFFSET + level * PEAK_LABEL_LEVEL_STEP),
-            font=dict(color=PEAK_MARK_COLOR, size=font_size, family="Arial, Helvetica, sans-serif"),
+            font=dict(color=label_color, size=font_size, family="Arial, Helvetica, sans-serif"),
             bgcolor="rgba(255, 255, 255, 0.95)",
-            bordercolor=PEAK_MARK_COLOR,
+            bordercolor=label_color,
             borderwidth=1,
             borderpad=4,
             opacity=1,
