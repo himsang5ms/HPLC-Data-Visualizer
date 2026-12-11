@@ -16,6 +16,66 @@ PALETTES = {
 }
 
 
+def _legacy_cjk_penalty(text: str, core_encoding: str) -> int:
+    """Count characters that suggest a legacy CJK decode produced mojibake."""
+    penalty = 0
+    for char in text:
+        if ord(char) < 0x80:
+            continue
+        code = ord(char)
+        if 0xE000 <= code <= 0xF8FF or 0xFF61 <= code <= 0xFF9F:
+            penalty += 2
+            continue
+        try:
+            char.encode(core_encoding)
+        except UnicodeEncodeError:
+            penalty += 1
+    return penalty
+
+
+def decode_text(raw: bytes) -> tuple[str, str]:
+    """Decode exported instrument text and return ``(text, encoding)``.
+
+    Python's ``utf-16`` codec accepts almost any even-length byte string when
+    no BOM is present, so UTF-16 is only used when a BOM or NUL-byte pattern
+    shows the file really is UTF-16. Legacy Windows exports may be GBK/GB18030
+    (Chinese) or CP932/Shift-JIS (Japanese); both decodes are tried and the one
+    that yields common characters wins, so names such as "△样品" or "サンプル▲"
+    survive either way.
+    """
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace"), "utf-8-sig"
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace"), "utf-16"
+
+    sample = raw[:4096]
+    if len(sample) >= 4:
+        even_nuls = sample[0::2].count(0)
+        odd_nuls = sample[1::2].count(0)
+        half = len(sample) // 2
+        if odd_nuls > half * 0.3 and even_nuls == 0:
+            return raw.decode("utf-16-le", errors="replace"), "utf-16-le"
+        if even_nuls > half * 0.3 and odd_nuls == 0:
+            return raw.decode("utf-16-be", errors="replace"), "utf-16-be"
+
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+
+    candidates = []
+    for order, (encoding, core_encoding) in enumerate((("gb18030", "gb2312"), ("cp932", "shift_jis"))):
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        candidates.append((_legacy_cjk_penalty(text, core_encoding), order, text, encoding))
+    if candidates:
+        _, _, text, encoding = min(candidates)
+        return text, encoding
+    return raw.decode("utf-8", errors="replace"), "utf-8"
+
+
 def parse_csv_signals(source) -> list[dict]:
     """Parse one or more two-column chromatograms stored sequentially in a CSV."""
     if isinstance(source, (str, Path)):
@@ -32,17 +92,7 @@ def parse_csv_signals(source) -> list[dict]:
         raw = raw.encode("utf-8")
         detected_encoding = "utf-8"
     else:
-        text = None
-        detected_encoding = "utf-8"
-        for encoding in ("utf-8-sig", "utf-16", "gb18030"):
-            try:
-                text = raw.decode(encoding)
-                detected_encoding = encoding
-                break
-            except (UnicodeDecodeError, UnicodeError):
-                continue
-        if text is None:
-            text = raw.decode("utf-8", errors="replace")
+        text, detected_encoding = decode_text(raw)
 
     sample = "\n".join(line for line in text.splitlines()[:30] if line.strip())
     try:
