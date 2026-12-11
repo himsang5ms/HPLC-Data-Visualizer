@@ -14,7 +14,7 @@ from streamlit_sortables import sort_items
 from lang import get_text
 
 # 引入我们刚刚写的极简图表引擎
-from hplc_engine import decode_text, estimate_sample_label_margin, generate_plot, parse_csv_signals
+from hplc_engine import add_peak_markers, decode_text, estimate_sample_label_margin, generate_plot, parse_csv_signals
 
 # 确定语言 (默认为英语)
 if 'lang' not in st.session_state:
@@ -357,6 +357,61 @@ def calculate_minimum_plot_width(
     return max(500, int(((required_width + 49) // 50) * 50))
 
 
+# 浏览器端脚本：记住用户拖动后的保留时间标签位置。
+# Streamlit 每次图表内容变化（例如新增标注）都会重新挂载 Plotly 图表，浏览器中的拖动结果会丢失。
+# 这段脚本挂到 PLOT_VIEW_KEEPER_JS 的 hooks 上：按标签文字记录拖动后的偏移量 (ax/ay)，
+# 图表重新挂载后自动还原。图表 layout.editrevision 变化（重置标签位置或清除标记）时清空记录。
+PEAK_LABEL_KEEPER_JS = """
+(function () {
+    if (window.__hplcPeakLabelKeeper) return;
+    const ANNOTATION_TAIL = /^annotations\\[(\\d+)\\]\\.(ax|ay)$/;
+    const labels = { revision: undefined, offsets: {} };
+    window.__hplcPeakLabelKeeper = labels;
+
+    function syncRevision(gd) {
+        const revision = gd.layout && gd.layout.editrevision;
+        if (revision !== labels.revision) {
+            labels.revision = revision;
+            labels.offsets = {};
+        }
+    }
+
+    const hook = {
+        onMount(gd) {
+            syncRevision(gd);
+            const update = {};
+            ((gd.layout && gd.layout.annotations) || []).forEach((annotation, index) => {
+                const saved = annotation.showarrow && labels.offsets[annotation.text];
+                if (!saved) return;
+                if (annotation.ax !== saved.ax) update["annotations[" + index + "].ax"] = saved.ax;
+                if (annotation.ay !== saved.ay) update["annotations[" + index + "].ay"] = saved.ay;
+            });
+            if (Object.keys(update).length && window.Plotly) window.Plotly.relayout(gd, update);
+        },
+        onRelayout(gd, event) {
+            syncRevision(gd);
+            const annotations = (gd.layout && gd.layout.annotations) || [];
+            Object.keys(event || {}).forEach((key) => {
+                const match = key.match(ANNOTATION_TAIL);
+                const annotation = match && annotations[Number(match[1])];
+                if (!annotation || !annotation.showarrow) return;
+                labels.offsets[annotation.text] = { ax: annotation.ax, ay: annotation.ay };
+            });
+        }
+    };
+
+    // 等缩放保持脚本 (window.__hplcViewKeeper) 装好后挂上钩子
+    const timer = setInterval(() => {
+        const viewKeeper = window.__hplcViewKeeper;
+        if (!viewKeeper) return;
+        clearInterval(timer);
+        viewKeeper.hooks.push(hook);
+        if (viewKeeper.gd) hook.onMount(viewKeeper.gd);
+    }, 50);
+})();
+"""
+
+
 def render_svg_export_button(label: str, export_width: int = None):
     export_width_option = f",\n                    width: {export_width}" if export_width else ""
     components.html(
@@ -379,6 +434,15 @@ def render_svg_export_button(label: str, export_width: int = None):
             margin-top: 4px;
         "></div>
         <script>
+        (function injectPeakLabelKeeper() {{
+            const parentDocument = window.parent.document;
+            if (parentDocument.getElementById("hplc-peak-label-keeper")) return;
+            const script = parentDocument.createElement("script");
+            script.id = "hplc-peak-label-keeper";
+            script.textContent = {json.dumps(PEAK_LABEL_KEEPER_JS)};
+            parentDocument.head.appendChild(script);
+        }})();
+
         const button = document.getElementById("hplc-svg-export-btn");
         const status = document.getElementById("hplc-svg-export-status");
 
@@ -774,7 +838,12 @@ if data_dict:
     
     # --- 步骤 2.1: 在生成图表和侧边栏前，提前处理交互事件，消除单次刷新延迟 ---
     if "marked_peaks" not in st.session_state:
-        st.session_state.marked_peaks = set()
+        st.session_state.marked_peaks = []
+    elif not isinstance(st.session_state.marked_peaks, list):
+        # 按添加顺序保存标记，保证浏览器中拖动过的标签在重绘后仍对应同一个峰
+        st.session_state.marked_peaks = sorted(st.session_state.marked_peaks)
+    if "peak_label_revision" not in st.session_state:
+        st.session_state.peak_label_revision = 0
     if "colored_regions" not in st.session_state:
         st.session_state.colored_regions = []
         
@@ -830,7 +899,7 @@ if data_dict:
                                 break
                         
                         if not already_exists:
-                            st.session_state.marked_peaks.add(x_val)
+                            st.session_state.marked_peaks.append(x_val)
                         else:
                             to_remove = None
                             for marked_x in st.session_state.marked_peaks:
@@ -954,9 +1023,16 @@ with st.sidebar:
     
     st.markdown(get_text(lang, "interaction_title"))
     if st.button(get_text(lang, "clear_marks_btn")):
-        st.session_state.marked_peaks = set()
+        st.session_state.marked_peaks = []
         st.session_state.last_selection = []
+        st.session_state.peak_label_revision += 1
         st.rerun()
+
+    if st.session_state.get("marked_peaks"):
+        st.caption(get_text(lang, "drag_peak_labels_hint"))
+        if st.button(get_text(lang, "reset_peak_labels_btn")):
+            st.session_state.peak_label_revision += 1
+            st.rerun()
 
     if st.button(get_text(lang, "clear_colors_btn")):
         st.session_state.colored_regions = []
@@ -1045,22 +1121,19 @@ if data_dict:
             sample_label_font_size=sample_label_font_size
         )
         
-        # 为每个被记录的保留时间画线
-        for x_val in st.session_state.marked_peaks:
-            fig.add_vline(x=x_val, line_width=1.5, line_dash="dash", line_color="rgba(255,0,0,0.7)")
-            fig.add_annotation(
-                x=x_val, 
-                y=1.02, # 显示在顶部，防止遮挡曲线
-                yref="paper",
-                text=f"{x_val:.3f} min",
-                showarrow=False,
-                font=dict(color="red", size=12),
-                bgcolor="rgba(255, 255, 255, 0.9)",
-                bordercolor="red",
-                borderwidth=1,
-                borderpad=3
-            )
-        
+        # 为每个被记录的保留时间画线和可拖动的标签
+        label_x_range = selected_x_range if selected_x_range is not None else (
+            fig.layout.xaxis.range if fig.layout.xaxis.range is not None else (0, 1)
+        )
+        add_peak_markers(
+            fig,
+            st.session_state.marked_peaks,
+            x_range=label_x_range,
+            plot_px_width=(plot_width if isinstance(plot_width, int) else 1000) - fig.layout.margin.l - fig.layout.margin.r,
+        )
+        # 浏览器中拖动标签的结果由 Plotly 的 editrevision 保留；点“重置标签位置”时换一个值即可还原
+        fig.update_layout(editrevision=f"peak-labels-{st.session_state.peak_label_revision}")
+
         export_width = plot_width if isinstance(plot_width, int) else None
         render_svg_export_button(get_text(lang, "download_svg_btn"), export_width)
 
@@ -1088,7 +1161,8 @@ if data_dict:
                     'legendPosition': True,       # 允许拖拽图例位置
                     'legendText': False,          # 禁止修改图例文字内容
                     'titleText': False,           # 禁止修改标题内容
-                    'annotationPosition': False,  # 禁止拖动其它注释
+                    'annotationPosition': False,  # 禁止拖动注释锚点（保留时间虚线位置不变）
+                    'annotationTail': True,       # 允许拖动保留时间标签，避免相邻标签重叠
                     'annotationText': False,      # 禁止修改其它注释内容
                     'shapePosition': False        # 禁止拖动辅助线（因为后端无法同步拖动状态）
                 },
