@@ -473,9 +473,8 @@ def add_peak_markers(
             ay=-(PEAK_LABEL_BASE_OFFSET + level * PEAK_LABEL_LEVEL_STEP),
             font=dict(color=label_color, size=font_size, family="Arial, Helvetica, sans-serif"),
             bgcolor="rgba(255, 255, 255, 0.95)",
-            bordercolor=label_color,
-            borderwidth=1,
-            borderpad=4,
+            borderwidth=0,
+            borderpad=2,
             opacity=1,
         ))
 
