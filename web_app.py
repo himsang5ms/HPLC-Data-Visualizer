@@ -5,6 +5,7 @@ import base64
 import hashlib
 import os
 import io
+import json
 import threading
 import time
 import zipfile
@@ -423,6 +424,89 @@ def render_svg_export_button(label: str, export_width: int = None):
         </script>
         """,
         height=70
+    )
+
+PLOT_VIEW_KEEPER_JS = r"""
+(function () {
+    const w = window;
+    if (w.__hplcViewKeeper) return;
+    const keeper = {
+        signature: null,
+        view: null,          // {x: [a, b] | null, y: [a, b] | null}
+        gd: null,
+        hooks: [],           // 扩展点：{onMount(gd), onRelayout(gd, ev)}
+        setSignature(sig) {
+            if (sig !== this.signature) {
+                this.signature = sig;
+                this.view = null;
+            }
+        },
+        readAxis(axis) {
+            if (!axis || axis.autorange || !Array.isArray(axis.range)) return null;
+            return axis.range.slice();
+        },
+        onRelayout(gd, ev) {
+            const keys = Object.keys(ev || {});
+            if (keys.some(k => k.startsWith("xaxis") || k.startsWith("yaxis"))) {
+                const x = this.readAxis(gd.layout.xaxis);
+                const y = this.readAxis(gd.layout.yaxis);
+                const xReset = keys.some(k => k.startsWith("xaxis") && k.endsWith("autorange"));
+                // 双击/“恢复坐标轴”会把 x 轴退回 Python 给定的范围，此时清空记录
+                this.view = (xReset && !y) ? null : {x: xReset ? null : x, y: y};
+            }
+            this.hooks.forEach(h => { try { h.onRelayout && h.onRelayout(gd, ev); } catch (e) {} });
+        },
+        restore(gd) {
+            const v = this.view;
+            if (!v || !w.Plotly) return;
+            const update = {};
+            if (v.x) update["xaxis.range"] = v.x.slice();
+            if (v.y) update["yaxis.range"] = v.y.slice();
+            if (Object.keys(update).length) w.Plotly.relayout(gd, update);
+        },
+        tick() {
+            const plots = w.document.querySelectorAll(".stPlotlyChart .js-plotly-plot");
+            const gd = plots[plots.length - 1];
+            if (!gd || gd === this.gd || !gd._fullLayout || typeof gd.on !== "function") return;
+            this.gd = gd;
+            this.restore(gd);
+            this.hooks.forEach(h => { try { h.onMount && h.onMount(gd); } catch (e) {} });
+            gd.on("plotly_relayout", ev => this.onRelayout(gd, ev));
+        }
+    };
+    w.__hplcViewKeeper = keeper;
+    w.setInterval(() => keeper.tick(), 100);
+})();
+"""
+
+
+def render_plot_view_keeper(signature: str):
+    """在页面上记住用户的缩放/平移范围。
+
+    Streamlit 的 plotly_chart 会把图表 spec 算进元素 id，图表内容一变（例如点击新增标注）
+    前端就会重新挂载一个全新的 Plotly 图，layout.uirevision 因此失效，缩放会回到初始范围。
+    这里往父页面注入一段只安装一次的脚本：监听 plotly_relayout 记录坐标轴范围，
+    检测到图表重新挂载后立即还原。signature 变化（换文件、改 X 轴裁剪范围、改偏移量）时清空记录。
+    """
+    sig_json = json.dumps(signature)
+    keeper_js = json.dumps(PLOT_VIEW_KEEPER_JS)
+    components.html(
+        f"""
+        <script>
+        (function () {{
+            const doc = window.parent.document;
+            if (!doc.getElementById("hplc-view-keeper")) {{
+                const s = doc.createElement("script");
+                s.id = "hplc-view-keeper";
+                s.textContent = {keeper_js};
+                doc.head.appendChild(s);
+            }}
+            const keeper = window.parent.__hplcViewKeeper;
+            if (keeper) keeper.setSignature({sig_json});
+        }})();
+        </script>
+        """,
+        height=0
     )
 
 # 3. 提供一个多文件上传器，限定只能传 csv 格式
@@ -1027,6 +1111,11 @@ if data_dict:
                 'toImageButtonOptions': to_image_options
             }
         )
+        render_plot_view_keeper(json.dumps({
+            "files": list(ordered_data_dict.keys()),
+            "x_range": [float(v) for v in selected_x_range],
+            "y_offset": float(y_offset_val),
+        }))
 
     except Exception as e:
         # 此处抓取任何解析或画图过程中可能的报错，避免直接网页红屏瘫痪
