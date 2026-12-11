@@ -14,7 +14,7 @@ from streamlit_sortables import sort_items
 from lang import get_text
 
 # 引入我们刚刚写的极简图表引擎
-from hplc_engine import add_peak_markers, decode_text, estimate_sample_label_margin, generate_plot, parse_csv_signals
+from hplc_engine import PEAK_MARK_COLOR, add_peak_markers, decode_text, estimate_sample_label_margin, generate_plot, parse_csv_signals
 
 # 确定语言 (默认为英语)
 if 'lang' not in st.session_state:
@@ -1028,6 +1028,16 @@ with st.sidebar:
         st.session_state.peak_label_revision += 1
         st.rerun()
 
+    peak_color_cols = st.columns(2)
+    with peak_color_cols[0]:
+        peak_label_color = st.color_picker(
+            get_text(lang, "peak_label_color"), value=PEAK_MARK_COLOR, key="peak_label_color"
+        )
+    with peak_color_cols[1]:
+        peak_line_color = st.color_picker(
+            get_text(lang, "peak_line_color"), value=PEAK_MARK_COLOR, key="peak_line_color"
+        )
+
     if st.session_state.get("marked_peaks"):
         st.caption(get_text(lang, "drag_peak_labels_hint"))
         if st.button(get_text(lang, "reset_peak_labels_btn")):
@@ -1130,6 +1140,8 @@ if data_dict:
             st.session_state.marked_peaks,
             x_range=label_x_range,
             plot_px_width=(plot_width if isinstance(plot_width, int) else 1000) - fig.layout.margin.l - fig.layout.margin.r,
+            label_color=peak_label_color,
+            line_color=peak_line_color,
         )
         # 浏览器中拖动标签的结果由 Plotly 的 editrevision 保留；点“重置标签位置”时换一个值即可还原
         fig.update_layout(editrevision=f"peak-labels-{st.session_state.peak_label_revision}")
