@@ -447,6 +447,8 @@ def add_peak_markers(
         return fig
 
     levels = assign_peak_label_levels(peaks, x_range, plot_px_width, font_size)
+    # 字号变大时同步拉开上下两层标签的间距，避免错层后仍然上下重叠
+    level_step = max(PEAK_LABEL_LEVEL_STEP, round(font_size * 1.2) + 10)
     peak_annotations = []
     for x_val in peaks:
         fig.add_vline(
@@ -470,7 +472,7 @@ def add_peak_markers(
             standoff=0,
             startstandoff=0,
             ax=0,
-            ay=-(PEAK_LABEL_BASE_OFFSET + level * PEAK_LABEL_LEVEL_STEP),
+            ay=-(PEAK_LABEL_BASE_OFFSET + level * level_step),
             font=dict(color=label_color, size=font_size, family="Arial, Helvetica, sans-serif"),
             bgcolor="rgba(255, 255, 255, 0.95)",
             borderwidth=0,
@@ -481,7 +483,7 @@ def add_peak_markers(
     fig.layout.annotations = tuple(peak_annotations) + tuple(fig.layout.annotations or ())
 
     top_levels = max(levels.values()) + 1 if levels else 1
-    needed_top = PEAK_LABEL_BASE_OFFSET + (top_levels - 1) * PEAK_LABEL_LEVEL_STEP + font_size + 18
+    needed_top = PEAK_LABEL_BASE_OFFSET + (top_levels - 1) * level_step + font_size + 18
     current_top = fig.layout.margin.t if fig.layout.margin.t is not None else 30
     fig.update_layout(margin=dict(t=max(current_top, needed_top)))
     return fig
