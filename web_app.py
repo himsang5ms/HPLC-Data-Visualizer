@@ -13,7 +13,7 @@ from streamlit_sortables import sort_items
 from lang import get_text
 
 # 引入我们刚刚写的极简图表引擎
-from hplc_engine import estimate_sample_label_margin, generate_plot, parse_csv_signals
+from hplc_engine import decode_text, estimate_sample_label_margin, generate_plot, parse_csv_signals
 
 # 确定语言 (默认为英语)
 if 'lang' not in st.session_state:
@@ -164,17 +164,7 @@ def build_example_zip(example_files):
 
 def parse_ctx_signal(source, include_diagnostics: bool = False):
     raw = source.getvalue() if hasattr(source, "getvalue") else Path(source).read_bytes()
-    content = None
-    detected_encoding = "utf-8"
-    for encoding in ("utf-8-sig", "utf-16", "gb18030"):
-        try:
-            content = raw.decode(encoding)
-            detected_encoding = encoding
-            break
-        except (UnicodeDecodeError, UnicodeError):
-            continue
-    if content is None:
-        content = raw.decode("utf-8", errors="replace")
+    content, detected_encoding = decode_text(raw)
 
     lines = content.splitlines()
     section_marker = "[Chromatogram Data]"
